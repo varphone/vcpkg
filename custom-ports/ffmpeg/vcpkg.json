@@ -479,6 +479,8 @@
           "name": "ffmpeg",
           "default-features": true,
           "features": [
+            "aom",
+            "vulkan",
             "webp",
             "x264",
             "x265",
