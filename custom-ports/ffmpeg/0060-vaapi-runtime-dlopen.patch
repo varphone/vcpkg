@@ -37,7 +37,7 @@ new file mode 100644
 index 0000000..8c8b90c
 --- /dev/null
 +++ b/libavutil/vaapi_dlopen_shim.c
-@@ -0,0 +1,505 @@
+@@ -0,0 +1,520 @@
 +/*
 + * VAAPI dlopen shim: forwards every libva call through a function
 + * pointer resolved at runtime via dlopen(). If libva is unavailable,
@@ -90,6 +90,7 @@ index 0000000..8c8b90c
 +#ifdef VAAPI_SHIM_HAVE_X11
 +static __typeof__(&vaGetDisplay) real_vaGetDisplay;
 +#endif
++static __typeof__(&vaGetDisplayAttributes) real_vaGetDisplayAttributes;
 +static __typeof__(&vaGetDisplayDRM) real_vaGetDisplayDRM;
 +static __typeof__(&vaGetImage) real_vaGetImage;
 +static __typeof__(&vaInitialize) real_vaInitialize;
@@ -147,6 +148,7 @@ index 0000000..8c8b90c
 +#ifdef VAAPI_SHIM_HAVE_X11
 +    real_vaGetDisplay = (__typeof__(&vaGetDisplay))dlsym(vaapi_shim_x11, "vaGetDisplay");
 +#endif
++    real_vaGetDisplayAttributes = (__typeof__(&vaGetDisplayAttributes))dlsym(vaapi_shim_core, "vaGetDisplayAttributes");
 +    real_vaGetDisplayDRM = (__typeof__(&vaGetDisplayDRM))dlsym(vaapi_shim_drm, "vaGetDisplayDRM");
 +    real_vaGetImage = (__typeof__(&vaGetImage))dlsym(vaapi_shim_core, "vaGetImage");
 +    real_vaInitialize = (__typeof__(&vaInitialize))dlsym(vaapi_shim_core, "vaInitialize");
@@ -334,6 +336,14 @@ index 0000000..8c8b90c
 +}
 +#endif
 +
++VAStatus vaGetDisplayAttributes(VADisplay dpy, VADisplayAttribute *attr_list, int num_attributes)
++{
++    vaapi_shim_init();
++    if (!real_vaGetDisplayAttributes)
++        return VA_STATUS_ERROR_OPERATION_FAILED;
++    return real_vaGetDisplayAttributes(dpy, attr_list, num_attributes);
++}
++
 +VADisplay vaGetDisplayDRM(int fd)
 +{
 +    vaapi_shim_init();
@@ -369,9 +379,14 @@ index 0000000..8c8b90c
 +VAStatus vaMapBuffer2(VADisplay dpy, VABufferID buf_id, void **pbuf, uint32_t flags)
 +{
 +    vaapi_shim_init();
-+    if (!real_vaMapBuffer2)
-+        return VA_STATUS_ERROR_OPERATION_FAILED;
-+    return real_vaMapBuffer2(dpy, buf_id, pbuf, flags);
++    if (real_vaMapBuffer2)
++        return real_vaMapBuffer2(dpy, buf_id, pbuf, flags);
++    // Older libva (e.g. 2.20, Ubuntu 24.04) has no vaMapBuffer2: fall back
++    // to vaMapBuffer.  The flags are mapping hints (READ/WRITE); the old
++    // API's callers work without them.
++    if (real_vaMapBuffer)
++        return real_vaMapBuffer(dpy, buf_id, pbuf);
++    return VA_STATUS_ERROR_OPERATION_FAILED;
 +}
 +
 +int vaMaxNumEntrypoints(VADisplay dpy)
@@ -544,3 +559,14 @@ index 0000000..8c8b90c
 +
 +#endif /* !_WIN32 */
 \ No newline at end of file
+diff --git a/libavutil/libavutil.v b/libavutil/libavutil.v
+--- a/libavutil/libavutil.v
++++ b/libavutil/libavutil.v
+@@ -1,6 +1,7 @@
+ LIBAVUTIL_MAJOR {
+     global:
+         av*;
++        va*;
+     local:
+         *;
+ };
