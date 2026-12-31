@@ -1,0 +1,546 @@
+diff --git a/configure b/configure
+index 374bd5c..fde9db9 100755
+--- a/configure
++++ b/configure
+@@ -7737,11 +7737,16 @@ if enabled vaapi; then
+             ;;
+         *)
+             check_pkg_config vaapi_drm "libva-drm" "va/va_drm.h" vaGetDisplayDRM
++            # libva is loaded at runtime via dlopen (libavutil/vaapi_dlopen_shim.c);
++            # keep the pkg-config cflags for headers, link only -ldl.
++            vaapi_extralibs="-ldl"
++            vaapi_drm_extralibs="-ldl"
+             ;;
+     esac
+ 
+     if enabled xlib_x11; then
+         check_pkg_config vaapi_x11 "libva-x11" "va/va_x11.h" vaGetDisplay
++        vaapi_x11_extralibs="-ldl"
+     fi
+ 
+     check_cpp_condition vaapi_1 "va/va.h" "VA_CHECK_VERSION(1, 0, 0)"
+diff --git a/libavutil/Makefile b/libavutil/Makefile
+index 3948122..a163b4c 100644
+--- a/libavutil/Makefile
++++ b/libavutil/Makefile
+@@ -216,7 +216,7 @@ OBJS-$(CONFIG_MEDIACODEC)               += hwcontext_mediacodec.o
+ OBJS-$(CONFIG_OHCODEC)                  += hwcontext_oh.o
+ OBJS-$(CONFIG_OPENCL)                   += hwcontext_opencl.o
+ OBJS-$(CONFIG_QSV)                      += hwcontext_qsv.o
+-OBJS-$(CONFIG_VAAPI)                    += hwcontext_vaapi.o
++OBJS-$(CONFIG_VAAPI)                    += hwcontext_vaapi.o vaapi_dlopen_shim.o
+ OBJS-$(CONFIG_VIDEOTOOLBOX)             += hwcontext_videotoolbox.o
+ OBJS-$(CONFIG_VDPAU)                    += hwcontext_vdpau.o
+ OBJS-$(CONFIG_VULKAN)                   += hwcontext_vulkan.o vulkan.o
+diff --git a/libavutil/vaapi_dlopen_shim.c b/libavutil/vaapi_dlopen_shim.c
+new file mode 100644
+index 0000000..8c8b90c
+--- /dev/null
++++ b/libavutil/vaapi_dlopen_shim.c
+@@ -0,0 +1,505 @@
++/*
++ * VAAPI dlopen shim: forwards every libva call through a function
++ * pointer resolved at runtime via dlopen(). If libva is unavailable,
++ * VAStatus functions fail with VA_STATUS_ERROR_OPERATION_FAILED so
++ * callers (e.g. FFmpeg hwcontext creation) fail gracefully and can
++ * fall back to software paths instead of the process failing to load
++ * due to a hard DT_NEEDED dependency on libva.
++ *
++ * Generated for FFmpeg 9.0.2 + libva 2.24 headers; regenerate when
++ * the set of va* symbols used by FFmpeg changes.
++ */
++#ifndef _WIN32
++#include <stddef.h>
++#include <dlfcn.h>
++#include <pthread.h>
++#include <va/va.h>
++#include <va/va_str.h>
++#include <va/va_drm.h>
++#include <va/va_vpp.h>
++#if defined(__has_include) && __has_include(<va/va_x11.h>)
++#include <va/va_x11.h>
++#define VAAPI_SHIM_HAVE_X11 1
++#endif
++
++static pthread_once_t vaapi_shim_once = PTHREAD_ONCE_INIT;
++static void *vaapi_shim_core;
++static void *vaapi_shim_drm;
++#ifdef VAAPI_SHIM_HAVE_X11
++static void *vaapi_shim_x11;
++#endif
++
++static __typeof__(&vaAcquireBufferHandle) real_vaAcquireBufferHandle;
++static __typeof__(&vaBeginPicture) real_vaBeginPicture;
++static __typeof__(&vaCreateBuffer) real_vaCreateBuffer;
++static __typeof__(&vaCreateConfig) real_vaCreateConfig;
++static __typeof__(&vaCreateContext) real_vaCreateContext;
++static __typeof__(&vaCreateImage) real_vaCreateImage;
++static __typeof__(&vaCreateSurfaces) real_vaCreateSurfaces;
++static __typeof__(&vaDeriveImage) real_vaDeriveImage;
++static __typeof__(&vaDestroyBuffer) real_vaDestroyBuffer;
++static __typeof__(&vaDestroyConfig) real_vaDestroyConfig;
++static __typeof__(&vaDestroyContext) real_vaDestroyContext;
++static __typeof__(&vaDestroyImage) real_vaDestroyImage;
++static __typeof__(&vaDestroySurfaces) real_vaDestroySurfaces;
++static __typeof__(&vaEndPicture) real_vaEndPicture;
++static __typeof__(&vaEntrypointStr) real_vaEntrypointStr;
++static __typeof__(&vaErrorStr) real_vaErrorStr;
++static __typeof__(&vaExportSurfaceHandle) real_vaExportSurfaceHandle;
++static __typeof__(&vaGetConfigAttributes) real_vaGetConfigAttributes;
++#ifdef VAAPI_SHIM_HAVE_X11
++static __typeof__(&vaGetDisplay) real_vaGetDisplay;
++#endif
++static __typeof__(&vaGetDisplayDRM) real_vaGetDisplayDRM;
++static __typeof__(&vaGetImage) real_vaGetImage;
++static __typeof__(&vaInitialize) real_vaInitialize;
++static __typeof__(&vaMapBuffer) real_vaMapBuffer;
++static __typeof__(&vaMapBuffer2) real_vaMapBuffer2;
++static __typeof__(&vaMaxNumEntrypoints) real_vaMaxNumEntrypoints;
++static __typeof__(&vaMaxNumImageFormats) real_vaMaxNumImageFormats;
++static __typeof__(&vaMaxNumProfiles) real_vaMaxNumProfiles;
++static __typeof__(&vaProfileStr) real_vaProfileStr;
++static __typeof__(&vaPutImage) real_vaPutImage;
++static __typeof__(&vaQueryConfigEntrypoints) real_vaQueryConfigEntrypoints;
++static __typeof__(&vaQueryConfigProfiles) real_vaQueryConfigProfiles;
++static __typeof__(&vaQueryImageFormats) real_vaQueryImageFormats;
++static __typeof__(&vaQuerySurfaceAttributes) real_vaQuerySurfaceAttributes;
++static __typeof__(&vaQueryVendorString) real_vaQueryVendorString;
++static __typeof__(&vaQueryVideoProcFilterCaps) real_vaQueryVideoProcFilterCaps;
++static __typeof__(&vaQueryVideoProcPipelineCaps) real_vaQueryVideoProcPipelineCaps;
++static __typeof__(&vaReleaseBufferHandle) real_vaReleaseBufferHandle;
++static __typeof__(&vaRenderPicture) real_vaRenderPicture;
++static __typeof__(&vaSetDriverName) real_vaSetDriverName;
++static __typeof__(&vaSetErrorCallback) real_vaSetErrorCallback;
++static __typeof__(&vaSetInfoCallback) real_vaSetInfoCallback;
++static __typeof__(&vaSyncBuffer) real_vaSyncBuffer;
++static __typeof__(&vaSyncSurface) real_vaSyncSurface;
++static __typeof__(&vaTerminate) real_vaTerminate;
++static __typeof__(&vaUnmapBuffer) real_vaUnmapBuffer;
++
++static void vaapi_shim_init_once(void)
++{
++    vaapi_shim_core = dlopen("libva.so.2", RTLD_NOW | RTLD_GLOBAL);
++    if (!vaapi_shim_core)
++        vaapi_shim_core = dlopen("libva.so", RTLD_NOW | RTLD_GLOBAL);
++    vaapi_shim_drm = dlopen("libva-drm.so.2", RTLD_NOW | RTLD_GLOBAL);
++#ifdef VAAPI_SHIM_HAVE_X11
++    vaapi_shim_x11 = dlopen("libva-x11.so.2", RTLD_NOW | RTLD_GLOBAL);
++#endif
++    real_vaAcquireBufferHandle = (__typeof__(&vaAcquireBufferHandle))dlsym(vaapi_shim_core, "vaAcquireBufferHandle");
++    real_vaBeginPicture = (__typeof__(&vaBeginPicture))dlsym(vaapi_shim_core, "vaBeginPicture");
++    real_vaCreateBuffer = (__typeof__(&vaCreateBuffer))dlsym(vaapi_shim_core, "vaCreateBuffer");
++    real_vaCreateConfig = (__typeof__(&vaCreateConfig))dlsym(vaapi_shim_core, "vaCreateConfig");
++    real_vaCreateContext = (__typeof__(&vaCreateContext))dlsym(vaapi_shim_core, "vaCreateContext");
++    real_vaCreateImage = (__typeof__(&vaCreateImage))dlsym(vaapi_shim_core, "vaCreateImage");
++    real_vaCreateSurfaces = (__typeof__(&vaCreateSurfaces))dlsym(vaapi_shim_core, "vaCreateSurfaces");
++    real_vaDeriveImage = (__typeof__(&vaDeriveImage))dlsym(vaapi_shim_core, "vaDeriveImage");
++    real_vaDestroyBuffer = (__typeof__(&vaDestroyBuffer))dlsym(vaapi_shim_core, "vaDestroyBuffer");
++    real_vaDestroyConfig = (__typeof__(&vaDestroyConfig))dlsym(vaapi_shim_core, "vaDestroyConfig");
++    real_vaDestroyContext = (__typeof__(&vaDestroyContext))dlsym(vaapi_shim_core, "vaDestroyContext");
++    real_vaDestroyImage = (__typeof__(&vaDestroyImage))dlsym(vaapi_shim_core, "vaDestroyImage");
++    real_vaDestroySurfaces = (__typeof__(&vaDestroySurfaces))dlsym(vaapi_shim_core, "vaDestroySurfaces");
++    real_vaEndPicture = (__typeof__(&vaEndPicture))dlsym(vaapi_shim_core, "vaEndPicture");
++    real_vaEntrypointStr = (__typeof__(&vaEntrypointStr))dlsym(vaapi_shim_core, "vaEntrypointStr");
++    real_vaErrorStr = (__typeof__(&vaErrorStr))dlsym(vaapi_shim_core, "vaErrorStr");
++    real_vaExportSurfaceHandle = (__typeof__(&vaExportSurfaceHandle))dlsym(vaapi_shim_core, "vaExportSurfaceHandle");
++    real_vaGetConfigAttributes = (__typeof__(&vaGetConfigAttributes))dlsym(vaapi_shim_core, "vaGetConfigAttributes");
++#ifdef VAAPI_SHIM_HAVE_X11
++    real_vaGetDisplay = (__typeof__(&vaGetDisplay))dlsym(vaapi_shim_x11, "vaGetDisplay");
++#endif
++    real_vaGetDisplayDRM = (__typeof__(&vaGetDisplayDRM))dlsym(vaapi_shim_drm, "vaGetDisplayDRM");
++    real_vaGetImage = (__typeof__(&vaGetImage))dlsym(vaapi_shim_core, "vaGetImage");
++    real_vaInitialize = (__typeof__(&vaInitialize))dlsym(vaapi_shim_core, "vaInitialize");
++    real_vaMapBuffer = (__typeof__(&vaMapBuffer))dlsym(vaapi_shim_core, "vaMapBuffer");
++    real_vaMapBuffer2 = (__typeof__(&vaMapBuffer2))dlsym(vaapi_shim_core, "vaMapBuffer2");
++    real_vaMaxNumEntrypoints = (__typeof__(&vaMaxNumEntrypoints))dlsym(vaapi_shim_core, "vaMaxNumEntrypoints");
++    real_vaMaxNumImageFormats = (__typeof__(&vaMaxNumImageFormats))dlsym(vaapi_shim_core, "vaMaxNumImageFormats");
++    real_vaMaxNumProfiles = (__typeof__(&vaMaxNumProfiles))dlsym(vaapi_shim_core, "vaMaxNumProfiles");
++    real_vaProfileStr = (__typeof__(&vaProfileStr))dlsym(vaapi_shim_core, "vaProfileStr");
++    real_vaPutImage = (__typeof__(&vaPutImage))dlsym(vaapi_shim_core, "vaPutImage");
++    real_vaQueryConfigEntrypoints = (__typeof__(&vaQueryConfigEntrypoints))dlsym(vaapi_shim_core, "vaQueryConfigEntrypoints");
++    real_vaQueryConfigProfiles = (__typeof__(&vaQueryConfigProfiles))dlsym(vaapi_shim_core, "vaQueryConfigProfiles");
++    real_vaQueryImageFormats = (__typeof__(&vaQueryImageFormats))dlsym(vaapi_shim_core, "vaQueryImageFormats");
++    real_vaQuerySurfaceAttributes = (__typeof__(&vaQuerySurfaceAttributes))dlsym(vaapi_shim_core, "vaQuerySurfaceAttributes");
++    real_vaQueryVendorString = (__typeof__(&vaQueryVendorString))dlsym(vaapi_shim_core, "vaQueryVendorString");
++    real_vaQueryVideoProcFilterCaps = (__typeof__(&vaQueryVideoProcFilterCaps))dlsym(vaapi_shim_core, "vaQueryVideoProcFilterCaps");
++    real_vaQueryVideoProcPipelineCaps = (__typeof__(&vaQueryVideoProcPipelineCaps))dlsym(vaapi_shim_core, "vaQueryVideoProcPipelineCaps");
++    real_vaReleaseBufferHandle = (__typeof__(&vaReleaseBufferHandle))dlsym(vaapi_shim_core, "vaReleaseBufferHandle");
++    real_vaRenderPicture = (__typeof__(&vaRenderPicture))dlsym(vaapi_shim_core, "vaRenderPicture");
++    real_vaSetDriverName = (__typeof__(&vaSetDriverName))dlsym(vaapi_shim_core, "vaSetDriverName");
++    real_vaSetErrorCallback = (__typeof__(&vaSetErrorCallback))dlsym(vaapi_shim_core, "vaSetErrorCallback");
++    real_vaSetInfoCallback = (__typeof__(&vaSetInfoCallback))dlsym(vaapi_shim_core, "vaSetInfoCallback");
++    real_vaSyncBuffer = (__typeof__(&vaSyncBuffer))dlsym(vaapi_shim_core, "vaSyncBuffer");
++    real_vaSyncSurface = (__typeof__(&vaSyncSurface))dlsym(vaapi_shim_core, "vaSyncSurface");
++    real_vaTerminate = (__typeof__(&vaTerminate))dlsym(vaapi_shim_core, "vaTerminate");
++    real_vaUnmapBuffer = (__typeof__(&vaUnmapBuffer))dlsym(vaapi_shim_core, "vaUnmapBuffer");
++}
++
++static void vaapi_shim_init(void)
++{
++    pthread_once(&vaapi_shim_once, vaapi_shim_init_once);
++}
++
++VAStatus vaAcquireBufferHandle(VADisplay dpy, VABufferID buf_id, VABufferInfo *buf_info)
++{
++    vaapi_shim_init();
++    if (!real_vaAcquireBufferHandle)
++        return VA_STATUS_ERROR_OPERATION_FAILED;
++    return real_vaAcquireBufferHandle(dpy, buf_id, buf_info);
++}
++
++VAStatus vaBeginPicture(VADisplay dpy, VAContextID context, VASurfaceID render_target)
++{
++    vaapi_shim_init();
++    if (!real_vaBeginPicture)
++        return VA_STATUS_ERROR_OPERATION_FAILED;
++    return real_vaBeginPicture(dpy, context, render_target);
++}
++
++VAStatus vaCreateBuffer(VADisplay dpy, VAContextID context, VABufferType type, unsigned int size, unsigned int num_elements, void *data, VABufferID *buf_id)
++{
++    vaapi_shim_init();
++    if (!real_vaCreateBuffer)
++        return VA_STATUS_ERROR_OPERATION_FAILED;
++    return real_vaCreateBuffer(dpy, context, type, size, num_elements, data, buf_id);
++}
++
++VAStatus vaCreateConfig(VADisplay dpy, VAProfile profile, VAEntrypoint entrypoint, VAConfigAttrib *attrib_list, int num_attribs, VAConfigID *config_id)
++{
++    vaapi_shim_init();
++    if (!real_vaCreateConfig)
++        return VA_STATUS_ERROR_OPERATION_FAILED;
++    return real_vaCreateConfig(dpy, profile, entrypoint, attrib_list, num_attribs, config_id);
++}
++
++VAStatus vaCreateContext(VADisplay dpy, VAConfigID config_id, int picture_width, int picture_height, int flag, VASurfaceID *render_targets, int num_render_targets, VAContextID *context)
++{
++    vaapi_shim_init();
++    if (!real_vaCreateContext)
++        return VA_STATUS_ERROR_OPERATION_FAILED;
++    return real_vaCreateContext(dpy, config_id, picture_width, picture_height, flag, render_targets, num_render_targets, context);
++}
++
++VAStatus vaCreateImage(VADisplay dpy, VAImageFormat *format, int width, int height, VAImage *image)
++{
++    vaapi_shim_init();
++    if (!real_vaCreateImage)
++        return VA_STATUS_ERROR_OPERATION_FAILED;
++    return real_vaCreateImage(dpy, format, width, height, image);
++}
++
++VAStatus vaCreateSurfaces(VADisplay dpy, unsigned int format, unsigned int width, unsigned int height, VASurfaceID *surfaces, unsigned int num_surfaces, VASurfaceAttrib *attrib_list, unsigned int num_attribs)
++{
++    vaapi_shim_init();
++    if (!real_vaCreateSurfaces)
++        return VA_STATUS_ERROR_OPERATION_FAILED;
++    return real_vaCreateSurfaces(dpy, format, width, height, surfaces, num_surfaces, attrib_list, num_attribs);
++}
++
++VAStatus vaDeriveImage(VADisplay dpy, VASurfaceID surface, VAImage *image)
++{
++    vaapi_shim_init();
++    if (!real_vaDeriveImage)
++        return VA_STATUS_ERROR_OPERATION_FAILED;
++    return real_vaDeriveImage(dpy, surface, image);
++}
++
++VAStatus vaDestroyBuffer(VADisplay dpy, VABufferID buffer_id)
++{
++    vaapi_shim_init();
++    if (!real_vaDestroyBuffer)
++        return VA_STATUS_ERROR_OPERATION_FAILED;
++    return real_vaDestroyBuffer(dpy, buffer_id);
++}
++
++VAStatus vaDestroyConfig(VADisplay dpy, VAConfigID config_id)
++{
++    vaapi_shim_init();
++    if (!real_vaDestroyConfig)
++        return VA_STATUS_ERROR_OPERATION_FAILED;
++    return real_vaDestroyConfig(dpy, config_id);
++}
++
++VAStatus vaDestroyContext(VADisplay dpy, VAContextID context)
++{
++    vaapi_shim_init();
++    if (!real_vaDestroyContext)
++        return VA_STATUS_ERROR_OPERATION_FAILED;
++    return real_vaDestroyContext(dpy, context);
++}
++
++VAStatus vaDestroyImage(VADisplay dpy, VAImageID image)
++{
++    vaapi_shim_init();
++    if (!real_vaDestroyImage)
++        return VA_STATUS_ERROR_OPERATION_FAILED;
++    return real_vaDestroyImage(dpy, image);
++}
++
++VAStatus vaDestroySurfaces(VADisplay dpy, VASurfaceID *surfaces, int num_surfaces)
++{
++    vaapi_shim_init();
++    if (!real_vaDestroySurfaces)
++        return VA_STATUS_ERROR_OPERATION_FAILED;
++    return real_vaDestroySurfaces(dpy, surfaces, num_surfaces);
++}
++
++VAStatus vaEndPicture(VADisplay dpy, VAContextID context)
++{
++    vaapi_shim_init();
++    if (!real_vaEndPicture)
++        return VA_STATUS_ERROR_OPERATION_FAILED;
++    return real_vaEndPicture(dpy, context);
++}
++
++const char * vaEntrypointStr(VAEntrypoint entrypoint)
++{
++    vaapi_shim_init();
++    if (!real_vaEntrypointStr)
++        return "";
++    return real_vaEntrypointStr(entrypoint);
++}
++
++const char * vaErrorStr(VAStatus error_status)
++{
++    vaapi_shim_init();
++    if (!real_vaErrorStr)
++        return "";
++    return real_vaErrorStr(error_status);
++}
++
++VAStatus vaExportSurfaceHandle(VADisplay dpy, VASurfaceID surface_id, uint32_t mem_type, uint32_t flags, void *descriptor)
++{
++    vaapi_shim_init();
++    if (!real_vaExportSurfaceHandle)
++        return VA_STATUS_ERROR_OPERATION_FAILED;
++    return real_vaExportSurfaceHandle(dpy, surface_id, mem_type, flags, descriptor);
++}
++
++VAStatus vaGetConfigAttributes(VADisplay dpy, VAProfile profile, VAEntrypoint entrypoint, VAConfigAttrib *attrib_list, int num_attribs)
++{
++    vaapi_shim_init();
++    if (!real_vaGetConfigAttributes)
++        return VA_STATUS_ERROR_OPERATION_FAILED;
++    return real_vaGetConfigAttributes(dpy, profile, entrypoint, attrib_list, num_attribs);
++}
++
++#ifdef VAAPI_SHIM_HAVE_X11
++VADisplay vaGetDisplay(Display *dpy)
++{
++    vaapi_shim_init();
++    if (!real_vaGetDisplay)
++        return 0;
++    return real_vaGetDisplay(dpy);
++}
++#endif
++
++VADisplay vaGetDisplayDRM(int fd)
++{
++    vaapi_shim_init();
++    if (!real_vaGetDisplayDRM)
++        return NULL;
++    return real_vaGetDisplayDRM(fd);
++}
++
++VAStatus vaGetImage(VADisplay dpy, VASurfaceID surface, int x, int y, unsigned int width, unsigned int height, VAImageID image)
++{
++    vaapi_shim_init();
++    if (!real_vaGetImage)
++        return VA_STATUS_ERROR_OPERATION_FAILED;
++    return real_vaGetImage(dpy, surface, x, y, width, height, image);
++}
++
++VAStatus vaInitialize(VADisplay dpy, int *major_version, int *minor_version)
++{
++    vaapi_shim_init();
++    if (!real_vaInitialize)
++        return VA_STATUS_ERROR_OPERATION_FAILED;
++    return real_vaInitialize(dpy, major_version, minor_version);
++}
++
++VAStatus vaMapBuffer(VADisplay dpy, VABufferID buf_id, void **pbuf)
++{
++    vaapi_shim_init();
++    if (!real_vaMapBuffer)
++        return VA_STATUS_ERROR_OPERATION_FAILED;
++    return real_vaMapBuffer(dpy, buf_id, pbuf);
++}
++
++VAStatus vaMapBuffer2(VADisplay dpy, VABufferID buf_id, void **pbuf, uint32_t flags)
++{
++    vaapi_shim_init();
++    if (!real_vaMapBuffer2)
++        return VA_STATUS_ERROR_OPERATION_FAILED;
++    return real_vaMapBuffer2(dpy, buf_id, pbuf, flags);
++}
++
++int vaMaxNumEntrypoints(VADisplay dpy)
++{
++    vaapi_shim_init();
++    if (!real_vaMaxNumEntrypoints)
++        return 0;
++    return real_vaMaxNumEntrypoints(dpy);
++}
++
++int vaMaxNumImageFormats(VADisplay dpy)
++{
++    vaapi_shim_init();
++    if (!real_vaMaxNumImageFormats)
++        return 0;
++    return real_vaMaxNumImageFormats(dpy);
++}
++
++int vaMaxNumProfiles(VADisplay dpy)
++{
++    vaapi_shim_init();
++    if (!real_vaMaxNumProfiles)
++        return 0;
++    return real_vaMaxNumProfiles(dpy);
++}
++
++const char * vaProfileStr(VAProfile profile)
++{
++    vaapi_shim_init();
++    if (!real_vaProfileStr)
++        return "";
++    return real_vaProfileStr(profile);
++}
++
++VAStatus vaPutImage(VADisplay dpy, VASurfaceID surface, VAImageID image, int src_x, int src_y, unsigned int src_width, unsigned int src_height, int dest_x, int dest_y, unsigned int dest_width, unsigned int dest_height)
++{
++    vaapi_shim_init();
++    if (!real_vaPutImage)
++        return VA_STATUS_ERROR_OPERATION_FAILED;
++    return real_vaPutImage(dpy, surface, image, src_x, src_y, src_width, src_height, dest_x, dest_y, dest_width, dest_height);
++}
++
++VAStatus vaQueryConfigEntrypoints(VADisplay dpy, VAProfile profile, VAEntrypoint *entrypoint_list, int *num_entrypoints)
++{
++    vaapi_shim_init();
++    if (!real_vaQueryConfigEntrypoints)
++        return VA_STATUS_ERROR_OPERATION_FAILED;
++    return real_vaQueryConfigEntrypoints(dpy, profile, entrypoint_list, num_entrypoints);
++}
++
++VAStatus vaQueryConfigProfiles(VADisplay dpy, VAProfile *profile_list, int *num_profiles)
++{
++    vaapi_shim_init();
++    if (!real_vaQueryConfigProfiles)
++        return VA_STATUS_ERROR_OPERATION_FAILED;
++    return real_vaQueryConfigProfiles(dpy, profile_list, num_profiles);
++}
++
++VAStatus vaQueryImageFormats(VADisplay dpy, VAImageFormat *format_list, int *num_formats)
++{
++    vaapi_shim_init();
++    if (!real_vaQueryImageFormats)
++        return VA_STATUS_ERROR_OPERATION_FAILED;
++    return real_vaQueryImageFormats(dpy, format_list, num_formats);
++}
++
++VAStatus vaQuerySurfaceAttributes(VADisplay dpy, VAConfigID config, VASurfaceAttrib *attrib_list, unsigned int *num_attribs)
++{
++    vaapi_shim_init();
++    if (!real_vaQuerySurfaceAttributes)
++        return VA_STATUS_ERROR_OPERATION_FAILED;
++    return real_vaQuerySurfaceAttributes(dpy, config, attrib_list, num_attribs);
++}
++
++const char * vaQueryVendorString(VADisplay dpy)
++{
++    vaapi_shim_init();
++    if (!real_vaQueryVendorString)
++        return "";
++    return real_vaQueryVendorString(dpy);
++}
++
++VAStatus vaQueryVideoProcFilterCaps(VADisplay dpy, VAContextID context, VAProcFilterType type, void *filter_caps, unsigned int *num_filter_caps)
++{
++    vaapi_shim_init();
++    if (!real_vaQueryVideoProcFilterCaps)
++        return VA_STATUS_ERROR_OPERATION_FAILED;
++    return real_vaQueryVideoProcFilterCaps(dpy, context, type, filter_caps, num_filter_caps);
++}
++
++VAStatus vaQueryVideoProcPipelineCaps(VADisplay dpy, VAContextID context, VABufferID *filters, unsigned int num_filters, VAProcPipelineCaps *pipeline_caps)
++{
++    vaapi_shim_init();
++    if (!real_vaQueryVideoProcPipelineCaps)
++        return VA_STATUS_ERROR_OPERATION_FAILED;
++    return real_vaQueryVideoProcPipelineCaps(dpy, context, filters, num_filters, pipeline_caps);
++}
++
++VAStatus vaReleaseBufferHandle(VADisplay dpy, VABufferID buf_id)
++{
++    vaapi_shim_init();
++    if (!real_vaReleaseBufferHandle)
++        return VA_STATUS_ERROR_OPERATION_FAILED;
++    return real_vaReleaseBufferHandle(dpy, buf_id);
++}
++
++VAStatus vaRenderPicture(VADisplay dpy, VAContextID context, VABufferID *buffers, int num_buffers)
++{
++    vaapi_shim_init();
++    if (!real_vaRenderPicture)
++        return VA_STATUS_ERROR_OPERATION_FAILED;
++    return real_vaRenderPicture(dpy, context, buffers, num_buffers);
++}
++
++VAStatus vaSetDriverName(VADisplay dpy, char *driver_name)
++{
++    vaapi_shim_init();
++    if (!real_vaSetDriverName)
++        return VA_STATUS_ERROR_OPERATION_FAILED;
++    return real_vaSetDriverName(dpy, driver_name);
++}
++
++VAMessageCallback vaSetErrorCallback(VADisplay dpy, VAMessageCallback callback, void *user_context)
++{
++    vaapi_shim_init();
++    if (!real_vaSetErrorCallback)
++        return 0;
++    return real_vaSetErrorCallback(dpy, callback, user_context);
++}
++
++VAMessageCallback vaSetInfoCallback(VADisplay dpy, VAMessageCallback callback, void *user_context)
++{
++    vaapi_shim_init();
++    if (!real_vaSetInfoCallback)
++        return 0;
++    return real_vaSetInfoCallback(dpy, callback, user_context);
++}
++
++VAStatus vaSyncBuffer(VADisplay dpy, VABufferID buf_id, uint64_t timeout_ns)
++{
++    vaapi_shim_init();
++    if (!real_vaSyncBuffer)
++        return VA_STATUS_ERROR_OPERATION_FAILED;
++    return real_vaSyncBuffer(dpy, buf_id, timeout_ns);
++}
++
++VAStatus vaSyncSurface(VADisplay dpy, VASurfaceID render_target)
++{
++    vaapi_shim_init();
++    if (!real_vaSyncSurface)
++        return VA_STATUS_ERROR_OPERATION_FAILED;
++    return real_vaSyncSurface(dpy, render_target);
++}
++
++VAStatus vaTerminate(VADisplay dpy)
++{
++    vaapi_shim_init();
++    if (!real_vaTerminate)
++        return VA_STATUS_ERROR_OPERATION_FAILED;
++    return real_vaTerminate(dpy);
++}
++
++VAStatus vaUnmapBuffer(VADisplay dpy, VABufferID buf_id)
++{
++    vaapi_shim_init();
++    if (!real_vaUnmapBuffer)
++        return VA_STATUS_ERROR_OPERATION_FAILED;
++    return real_vaUnmapBuffer(dpy, buf_id);
++}
++
++#endif /* !_WIN32 */
+\ No newline at end of file

@@ -305,11 +305,14 @@ if(@WITH_OPENCL@)
 endif()
 
 if(@WITH_VAAPI@)
-  pkg_check_modules(libva IMPORTED_TARGET libva)
-  pkg_check_modules(libva-drm IMPORTED_TARGET libva-drm)
-  list(APPEND FFMPEG_LIBRARIES PkgConfig::libva PkgConfig::libva-drm)
-  if(vcpkg_no_avcodec_target AND TARGET FFmpeg::avcodec)
-    target_link_libraries(FFmpeg::avcodec INTERFACE PkgConfig::libva PkgConfig::libva-drm)
+  # libva is loaded at runtime via dlopen (0060-vaapi-runtime-dlopen.patch),
+  # so consumers must not link libva directly; only -ldl is needed
+  # (unnecessary on glibc >= 2.34, but harmless).
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    list(APPEND FFMPEG_LIBRARIES dl)
+    if(vcpkg_no_avutil_target AND TARGET FFmpeg::avutil)
+      target_link_libraries(FFmpeg::avutil INTERFACE dl)
+    endif()
   endif()
 endif()
 

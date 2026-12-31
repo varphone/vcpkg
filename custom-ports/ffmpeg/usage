@@ -27,3 +27,12 @@ ffmpeg provides pkg-config modules:
 
   # FFmpeg image rescaling library
   libswscale
+
+VAAPI note:
+
+  When built with the vaapi feature, libva is loaded at runtime via
+  dlopen (see 0060-vaapi-runtime-dlopen.patch), so binaries statically
+  linked against FFmpeg do not acquire a DT_NEEDED dependency on
+  libva.so.2. A system libva and VA-API driver are still required for
+  actual hardware acceleration; without them, hwdevice creation fails
+  gracefully and the application can fall back to software decoding.
